@@ -3,119 +3,131 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import tempfile
-import os
+import colorsys
 
-# Tập ký tự ASCII
-ASCII_CHARS = "@#S%?*+;:,."
+# Tập ký tự có mật độ cao để giữ màu tốt nhất
+ASCII_CHARS = "N@#W$9876543210?!abc;:+=-,._ "
 
-def frame_to_ascii_image(frame, width=120, mode="Color"):
-    """Chuyển một frame thành một tấm ảnh chứa các ký tự ASCII"""
-    # Tính toán kích thước
+def enhance_color(r, g, b, saturation_factor=2.2):
+    """Tăng cường độ bão hòa màu sắc để hiển thị rõ trên nền đen"""
+    h, s, v = colorsys.rgb_to_hsv(r/255.0, g/255.0, b/255.0)
+    s = min(1.0, s * saturation_factor)
+    v = min(1.0, v * 1.1) 
+    r_n, g_n, b_n = colorsys.hsv_to_rgb(h, s, v)
+    return (int(r_n*255), int(g_n*255), int(b_n*255))
+
+def process_to_ascii_art(frame, width=100, mode="Color", sat_factor=2.0):
+    """Chuyển đổi 1 frame/ảnh sang ASCII chuẩn tỉ lệ và màu sắc"""
+    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     h_orig, w_orig = frame.shape[:2]
-    ratio = h_orig / w_orig
+    
+    # Chống kéo giãn: Ký tự font monospace cao gấp đôi rộng -> giảm chiều cao ảnh xuống 0.5
+    aspect_ratio = h_orig / w_orig
     new_width = width
-    new_height = int(new_width * ratio * 0.5)
+    new_height = int(new_width * aspect_ratio * 0.5) 
     
-    # Resize frame nhỏ lại để lấy mã ký tự
-    small_frame = cv2.resize(frame, (new_width, new_height))
+    small_frame = cv2.resize(frame_rgb, (new_width, new_height), interpolation=cv2.INTER_LANCZOS4)
     
-    # Tạo một ảnh nền đen mới để vẽ ASCII lên (độ phân giải cao hơn để nét)
-    multiplier = 10  # Phóng đại để chữ không bị nhòe
-    out_w, out_h = new_width * multiplier, new_height * multiplier
+    # Vẽ lên canvas chất lượng cao
+    cell_size = 12 
+    out_w, out_h = new_width * cell_size, new_height * cell_size
     ascii_img = Image.new("RGB", (out_w, out_h), color="black")
     draw = ImageDraw.Draw(ascii_img)
     
-    # Thử load font mặc định (font chữ máy tính)
     try:
-        font = ImageFont.truetype("DejaVuSansMono.ttf", 8)
+        font = ImageFont.truetype("DejaVuSansMono-Bold.ttf", 11)
     except:
         font = ImageFont.load_default()
 
+    pixels = np.array(small_frame)
     for y in range(new_height):
         for x in range(new_width):
-            b, g, r = small_frame[y, x]
+            r, g, b = pixels[y, x]
             brightness = int(0.299*r + 0.587*g + 0.114*b)
-            char = ASCII_CHARS[min(brightness // 25, len(ASCII_CHARS)-1)]
+            char = ASCII_CHARS[int((brightness / 255) * (len(ASCII_CHARS) - 1))]
             
-            color = (r, g, b)
-            if mode == "Green (Matrix)":
-                color = (0, g, 0)
-            elif mode == "Black & White":
-                color = (255, 255, 255)
-                
-            draw.text((x * multiplier, y * multiplier), char, fill=color, font=font)
+            if mode == "Color":
+                current_color = enhance_color(r, g, b, sat_factor)
+            elif mode == "Green (Matrix)":
+                current_color = (0, 255, 70) if brightness > 40 else (0, 60, 0)
+            else:
+                current_color = (255, 255, 255)
             
-    return cv2.cvtColor(np.array(ascii_img), cv2.COLOR_RGB2BGR)
+            draw.text((x * cell_size, y * cell_size), char, fill=current_color, font=font)
+            
+    return ascii_img
 
-st.set_page_config(page_title="ASCII Video Pro", layout="wide")
-st.title("🎬 High-Quality ASCII Video Converter")
+# --- GIAO DIỆN ---
+st.set_page_config(page_title="ASCII Art Pro Max", layout="wide")
+st.title("🎨 ASCII Art & Video Converter")
+st.markdown("Dành cho iOS/Android - Chống kéo giãn & Màu rực rỡ")
 
 with st.sidebar:
     st.header("Cài đặt")
-    mode = st.selectbox("Chế độ màu", ["Color", "Green (Matrix)", "Black & White"])
-    detail = st.slider("Độ phân giải ASCII (Width)", 60, 150, 100)
-    fps_input = st.number_input("FPS Video đầu ra", 1, 60, 24)
+    mode = st.selectbox("Chế độ", ["Color", "Green (Matrix)", "Black & White"])
+    detail = st.slider("Độ chi tiết (Width)", 40, 150, 100)
+    sat_val = st.slider("Độ rực màu", 1.0, 4.0, 2.2)
+    fps_out = st.number_input("FPS Video", 1, 60, 24)
 
-uploaded_video = st.file_uploader("Tải video lên", type=['mp4', 'mov', 'avi'])
+tab1, tab2 = st.tabs(["🖼️ Hình ảnh", "🎥 Video"])
 
-if uploaded_video:
-    # Lưu video gốc vào file tạm
-    tfile = tempfile.NamedTemporaryFile(delete=False, suffix='.mp4')
-    tfile.write(uploaded_video.read())
-    
-    cap = cv2.VideoCapture(tfile.name)
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    
-    if st.button(f"Bắt đầu xử lý toàn bộ {total_frames} frames"):
-        # Đường dẫn file output
-        output_path = tempfile.NamedTemporaryFile(delete=False, suffix='.mp4').name
+# XỬ LÝ HÌNH ẢNH
+with tab1:
+    img_file = st.file_uploader("Tải ảnh lên", type=['jpg', 'jpeg', 'png'])
+    if img_file:
+        file_bytes = np.asarray(bytearray(img_file.read()), dtype=np.uint8)
+        img = cv2.imdecode(file_bytes, 1)
         
-        # Lấy frame đầu tiên để xác định kích thước video output
-        ret, first_frame = cap.read()
-        if ret:
-            sample_ascii_frame = frame_to_ascii_image(first_frame, width=detail, mode=mode)
-            out_h, out_w = sample_ascii_frame.shape[:2]
+        with st.spinner("Đang vẽ..."):
+            result_img = process_to_ascii_art(img, detail, mode, sat_val)
+            st.image(result_img, caption="Kết quả ASCII Art", use_column_width=True)
             
-            # Khởi tạo VideoWriter (Dùng codec 'mp4v' để tương thích tốt)
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-            out = cv2.VideoWriter(output_path, fourcc, fps_input, (out_w, out_h))
+            # Tải về ảnh PNG sắc nét
+            temp_img = tempfile.NamedTemporaryFile(delete=False, suffix='.png')
+            result_img.save(temp_img.name)
+            with open(temp_img.name, "rb") as f:
+                st.download_button("📥 TẢI ẢNH PNG", f, "ascii_art.png", "image/png")
+
+# XỬ LÝ VIDEO
+with tab2:
+    vid_file = st.file_uploader("Tải video lên", type=['mp4', 'mov', 'avi'])
+    if vid_file:
+        tfile = tempfile.NamedTemporaryFile(delete=False, suffix='.mp4')
+        tfile.write(vid_file.read())
+        
+        cap = cv2.VideoCapture(tfile.name)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        
+        if st.button(f"BẮT ĐẦU RENDER VIDEO ({total_frames} FRAMES)"):
+            output_path = tempfile.NamedTemporaryFile(delete=False, suffix='.mp4').name
             
-            progress_bar = st.progress(0)
-            status_text = st.empty()
-            preview = st.empty()
-            
-            # Reset video về đầu
-            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            count = 0
-            
-            while cap.isOpened():
-                ret, frame = cap.read()
-                if not ret: break
+            # Lấy thông số frame đầu
+            ret, frame = cap.read()
+            if ret:
+                sample = process_to_ascii_art(frame, detail, mode, sat_val)
+                out_w, out_h = sample.size
+                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+                out = cv2.VideoWriter(output_path, fourcc, fps_out, (out_w, out_h))
                 
-                # Chuyển frame thành ASCII
-                ascii_frame = frame_to_ascii_image(frame, width=detail, mode=mode)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                progress = st.progress(0)
+                preview = st.empty()
                 
-                # Ghi vào file video
-                out.write(ascii_frame)
+                for i in range(total_frames):
+                    ret, frame = cap.read()
+                    if not ret: break
+                    
+                    ascii_frame_pil = process_to_ascii_art(frame, detail, mode, sat_val)
+                    # Chuyển PIL sang OpenCV format để ghi video
+                    ascii_frame_cv = cv2.cvtColor(np.array(ascii_frame_pil), cv2.COLOR_RGB2BGR)
+                    out.write(ascii_frame_cv)
+                    
+                    if i % 10 == 0:
+                        progress.progress((i + 1) / total_frames)
+                        preview.image(ascii_frame_pil, width=600)
                 
-                # Cập nhật UI
-                count += 1
-                if count % 5 == 0: # Cập nhật preview mỗi 5 frame để mượt hơn
-                    progress_bar.progress(count / total_frames)
-                    status_text.text(f"Đang xử lý frame {count}/{total_frames}...")
-                    # Hiển thị preview nhỏ cho người dùng đỡ sốt ruột
-                    preview.image(ascii_frame, channels="BGR", width=400)
-            
-            out.release()
-            cap.release()
-            
-            st.success("✅ Đã xử lý xong toàn bộ video!")
-            
-            # Đọc file để cho phép download
-            with open(output_path, "rb") as f:
-                st.download_button(
-                    label="📥 TẢI VIDEO MP4 VỀ MÁY",
-                    data=f,
-                    file_name="ascii_output.mp4",
-                    mime="video/mp4"
-                )
+                out.release()
+                cap.release()
+                st.success("Render xong!")
+                with open(output_path, "rb") as f:
+                    st.download_button("📥 TẢI VIDEO MP4", f, "ascii_video.mp4", "video/mp4")
